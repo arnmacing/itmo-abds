@@ -65,6 +65,15 @@ def get_invoices(
     return {"invoices": invoices, "count": total}
 
 
+@router.get("/realty/{realty_id}/payments")
+def get_payments(
+    realty_id: int, limit: int = Query(10, ge=0), offset: int = Query(0, ge=0)
+):
+    """Платежи объекта, новые сверху, count без учёта пагинации."""
+    payments, total = services.get_payments(realty_id, limit, offset)
+    return {"payments": payments, "count": total}
+
+
 @router.get("/tariffs")
 def get_tariff(date: date):
     """Версия тарифа, действовавшая на дату."""

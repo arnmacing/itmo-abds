@@ -3,14 +3,14 @@
 Все сценарии выполнены на загруженных данных. SQL запускался так:
 
 ```bash
-docker compose exec clickhouse clickhouse-client --password supadupapwd --query "..."
+docker compose exec clickhouse clickhouse-client --query "..."
 ```
 
 ## Собственник сменил фамилию (SCD 1)
 
 ```bash
-curl -X PATCH localhost:8080/users/1 -H 'Content-Type: application/json' -d '{"fio":"Петрова Анна Сергеевна"}'
-curl localhost:8080/users/1
+curl -X PATCH localhost:8000/users/1 -H 'Content-Type: application/json' -d '{"fio":"Петрова Анна Сергеевна"}'
+curl localhost:8000/users/1
 # {"id":1,"fio":"Петрова Анна Сергеевна","phone":"+79282235520","phone_prev":""}
 ```
 
@@ -33,9 +33,9 @@ SELECT fio FROM energosbyt.dim_users WHERE id = 1
 ## Собственник сменил телефон дважды (SCD 3)
 
 ```bash
-curl -X PATCH localhost:8080/users/1 -H 'Content-Type: application/json' -d '{"phone":"+79111111111"}'
-curl -X PATCH localhost:8080/users/1 -H 'Content-Type: application/json' -d '{"phone":"+79222222222"}'
-curl localhost:8080/users/1
+curl -X PATCH localhost:8000/users/1 -H 'Content-Type: application/json' -d '{"phone":"+79111111111"}'
+curl -X PATCH localhost:8000/users/1 -H 'Content-Type: application/json' -d '{"phone":"+79222222222"}'
+curl localhost:8000/users/1
 # {"id":1,"fio":"Петрова Анна Сергеевна","phone":"+79222222222","phone_prev":"+79111111111"}
 ```
 
@@ -49,9 +49,9 @@ SELECT phone, phone_prev FROM energosbyt.dim_users FINAL WHERE id = 1
 ## Изменился тариф с 1 ноября (SCD 2)
 
 ```bash
-curl 'localhost:8080/tariffs?date=2025-10-31'
+curl 'localhost:8000/tariffs?date=2025-10-31'
 # {"id":1,"name":"День-Ночь","price_day_kwph":600,"price_night_kwph":300,"valid_from":"2024-11-01 00:00:00","valid_to":"2025-11-01 00:00:00"}
-curl 'localhost:8080/tariffs?date=2025-11-01'
+curl 'localhost:8000/tariffs?date=2025-11-01'
 # {"id":1,"name":"День-Ночь","price_day_kwph":620,"price_night_kwph":310,"valid_from":"2025-11-01 00:00:00","valid_to":"2099-01-01 00:00:00"}
 ```
 
@@ -97,9 +97,9 @@ SELECT 110 * price_day_kwph + 171 * price_night_kwph FROM energosbyt.dim_tariffs
 ## Корректировка показания (ReplacingMergeTree)
 
 ```bash
-curl -X POST localhost:8080/realty/1/readings -H 'Content-Type: application/json' \
+curl -X POST localhost:8000/realty/1/readings -H 'Content-Type: application/json' \
   -d '{"user_id":1,"gauge_id":1,"tariff_id":1,"reading_date":"2026-10-01","day_kw":9000,"night_kw":7100}'
-curl 'localhost:8080/realty/1/readings?date_from=2026-10-01&date_to=2026-10-01'
+curl 'localhost:8000/realty/1/readings?date_from=2026-10-01&date_to=2026-10-01'
 # {"readings":[{"reading_date":"2026-10-01","user_id":1,"tariff_id":1,"gauge_id":1,"day_kw":9000,"night_kw":7100}],"count":1}
 ```
 
@@ -117,7 +117,7 @@ SELECT day_kw, night_kw, created_at FROM energosbyt.fact_meter_readings FINAL WH
 ## Замена счётчика (VersionedCollapsingMergeTree)
 
 ```bash
-curl -X POST localhost:8080/realty/1/gauges -H 'Content-Type: application/json' -d '{"gauge_id":2}'
+curl -X POST localhost:8000/realty/1/gauges -H 'Content-Type: application/json' -d '{"gauge_id":2}'
 ```
 
 ```sql
@@ -149,7 +149,7 @@ SELECT day_kw, created_at FROM energosbyt.fact_meter_readings WHERE realty_id = 
 ```
 
 ```bash
-curl 'localhost:8080/realty/3/readings?date_from=2026-10-05&date_to=2026-10-05'
+curl 'localhost:8000/realty/3/readings?date_from=2026-10-05&date_to=2026-10-05'
 # {"readings":[{"reading_date":"2026-10-05","user_id":3,"tariff_id":1,"gauge_id":3,"day_kw":7738,"night_kw":3006}],"count":1}
 ```
 
