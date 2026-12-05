@@ -1,38 +1,235 @@
 # Значения по умолчанию у портов нужны только для docker compose logs/down без --env-file,
 # так их вызывает пайплайн проверки. Источник конфигурации по-прежнему .env.local.
+x-clickhouse: &clickhouse
+  image: clickhouse/clickhouse-server:26.7
+  restart: unless-stopped
+  mem_limit: 1g
+  ulimits:
+    nofile:
+      soft: 262144
+      hard: 262144
+  healthcheck:
+    test: [ "CMD", "wget", "--spider", "-q", "http://localhost:8123/ping" ]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+  depends_on:
+    - energosbyt_keeper1
+    - energosbyt_keeper2
+    - energosbyt_keeper3
+
+x-clickhouse-env: &clickhouse-env
+  CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE}
+  CLICKHOUSE_SKIP_USER_SETUP: 1
+
+x-keeper: &keeper
+  image: clickhouse/clickhouse-keeper:26.7
+  restart: unless-stopped
+
 services:
-  clickhouse:
-    image: clickhouse/clickhouse-server:26.7
-    container_name: clickhouse
-    restart: unless-stopped
+  energosbyt_keeper1:
+    <<: *keeper
+    container_name: energosbyt_keeper1
+    environment:
+      KEEPER_ID: 1
+    volumes:
+      - ./config/keeper/keeper_config.xml:/etc/clickhouse-keeper/keeper_config.xml
+      - ./volume/keeper1:/var/lib/clickhouse
+
+  energosbyt_keeper2:
+    <<: *keeper
+    container_name: energosbyt_keeper2
+    environment:
+      KEEPER_ID: 2
+    volumes:
+      - ./config/keeper/keeper_config.xml:/etc/clickhouse-keeper/keeper_config.xml
+      - ./volume/keeper2:/var/lib/clickhouse
+
+  energosbyt_keeper3:
+    <<: *keeper
+    container_name: energosbyt_keeper3
+    environment:
+      KEEPER_ID: 3
+    volumes:
+      - ./config/keeper/keeper_config.xml:/etc/clickhouse-keeper/keeper_config.xml
+      - ./volume/keeper3:/var/lib/clickhouse
+
+  energosbyt_ch1:
+    <<: *clickhouse
+    container_name: energosbyt_ch1
+    hostname: energosbyt_ch1
     ports:
       - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
       - "${CLICKHOUSE_PORT:-9000}:9000"
     environment:
+      <<: *clickhouse-env
+      SHARD: 1
+      REPLICA: energosbyt_ch1
+    volumes:
+      - ./config/clickhouse:/etc/clickhouse-server/config.d
+      - ./volume/ch1:/var/lib/clickhouse
+
+  energosbyt_ch2:
+    <<: *clickhouse
+    container_name: energosbyt_ch2
+    hostname: energosbyt_ch2
+    environment:
+      <<: *clickhouse-env
+      SHARD: 1
+      REPLICA: energosbyt_ch2
+    volumes:
+      - ./config/clickhouse:/etc/clickhouse-server/config.d
+      - ./volume/ch2:/var/lib/clickhouse
+
+  energosbyt_ch3:
+    <<: *clickhouse
+    container_name: energosbyt_ch3
+    hostname: energosbyt_ch3
+    environment:
+      <<: *clickhouse-env
+      SHARD: 2
+      REPLICA: energosbyt_ch3
+    volumes:
+      - ./config/clickhouse:/etc/clickhouse-server/config.d
+      - ./volume/ch3:/var/lib/clickhouse
+
+  energosbyt_ch4:
+    <<: *clickhouse
+    container_name: energosbyt_ch4
+    hostname: energosbyt_ch4
+    environment:
+      <<: *clickhouse-env
+      SHARD: 2
+      REPLICA: energosbyt_ch4
+    volumes:
+      - ./config/clickhouse:/etc/clickhouse-server/config.d
+      - ./volume/ch4:/var/lib/clickhouse
+
+  energosbyt_ch5:
+    <<: *clickhouse
+    container_name: energosbyt_ch5
+    hostname: energosbyt_ch5
+    environment:
+      <<: *clickhouse-env
+      SHARD: 3
+      REPLICA: energosbyt_ch5
+    volumes:
+      - ./config/clickhouse:/etc/clickhouse-server/config.d
+      - ./volume/ch5:/var/lib/clickhouse
+
+  energosbyt_ch6:
+    <<: *clickhouse
+    container_name: energosbyt_ch6
+    hostname: energosbyt_ch6
+    environment:
+      <<: *clickhouse-env
+      SHARD: 3
+      REPLICA: energosbyt_ch6
+    volumes:
+      - ./config/clickhouse:/etc/clickhouse-server/config.d
+      - ./volume/ch6:/var/lib/clickhouse
+
+  energosbyt_kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: energosbyt_kafka
+    restart: unless-stopped
+    user: root
+    ports:
+      - "${KAFKA_PORT:-9092}:29092"
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@energosbyt_kafka:29093
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093,EXTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://energosbyt_kafka:9092,EXTERNAL://${KAFKA_HOST:-localhost}:${KAFKA_PORT:-9092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 1
+    volumes:
+      - ./volume/kafka:/var/lib/kafka/data
+    healthcheck:
+      test: [ "CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list" ]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  energosbyt_kafka_ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: energosbyt_kafka_ui
+    restart: unless-stopped
+    ports:
+      - "${KAFKA_UI_PORT:-8080}:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: energosbyt
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: energosbyt_kafka:9092
+    depends_on:
+      energosbyt_kafka:
+        condition: service_healthy
+
+  energosbyt_kafka_exporter:
+    image: danielqsj/kafka-exporter:v1.7.0
+    container_name: energosbyt_kafka_exporter
+    restart: unless-stopped
+    command: --kafka.server=energosbyt_kafka:9092
+    depends_on:
+      energosbyt_kafka:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    user: root
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./volume/prometheus:/prometheus
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    user: root
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_PLUGINS_PREINSTALL: grafana-clickhouse-datasource
       CLICKHOUSE_USER: ${CLICKHOUSE_USER}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
-      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE}
     volumes:
-      - ./volume/clickhouse:/var/lib/clickhouse
-    ulimits:
-      nofile:
-        soft: 262144
-        hard: 262144
-    healthcheck:
-      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:8123/ping" ]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./config/grafana:/etc/grafana/provisioning
+      - ./volume/grafana:/var/lib/grafana
 
   app:
     build: .
     container_name: app
     restart: unless-stopped
     ports:
-      - "${APP_PORT:-8080}:${APP_PORT:-8080}"
+      - "${APP_PORT:-8000}:${APP_PORT:-8000}"
     env_file: .env.local
     environment:
-      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_HOST: energosbyt_ch1
     depends_on:
-      clickhouse:
+      energosbyt_ch1:
         condition: service_healthy
+
+  energosbyt_streamer:
+    build: .
+    container_name: energosbyt_streamer
+    profiles: [ manual ]
+    command: python -m app.streamer
+    env_file: .env.local
+    environment:
+      CLICKHOUSE_HOST: energosbyt_ch1
+      KAFKA_HOST: energosbyt_kafka
+      KAFKA_PORT: 9092
+    depends_on:
+      - energosbyt_ch1
+      - energosbyt_kafka
