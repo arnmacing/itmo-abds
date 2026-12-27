@@ -8,6 +8,7 @@ client = clickhouse_connect.get_client(
     username=os.environ["CLICKHOUSE_USER"],
     password=os.environ["CLICKHOUSE_PASSWORD"],
     database=os.environ["CLICKHOUSE_DATABASE"],
+    settings={"distributed_foreground_insert": 1, "insert_quorum": 2},
 )
 
 

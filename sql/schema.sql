@@ -1,7 +1,7 @@
-CREATE DATABASE IF NOT EXISTS energosbyt;
+CREATE DATABASE IF NOT EXISTS energosbyt ON CLUSTER energosbyt;
 
 -- Объекты недвижимости
-CREATE TABLE IF NOT EXISTS energosbyt.dim_realty
+CREATE TABLE IF NOT EXISTS energosbyt.dim_realty ON CLUSTER energosbyt
 (
     id          UInt64   COMMENT 'Идентификатор объекта',
     address     String   COMMENT 'Адрес дома',
@@ -13,22 +13,22 @@ CREATE TABLE IF NOT EXISTS energosbyt.dim_realty
     porch       UInt8    COMMENT 'Подъезд',
     created_at  DateTime DEFAULT now() COMMENT 'Дата создания записи'
 )
-ENGINE = MergeTree
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/dim_realty', '{replica}')
 ORDER BY id;
 
 -- Счётчики
-CREATE TABLE IF NOT EXISTS energosbyt.dim_gauges
+CREATE TABLE IF NOT EXISTS energosbyt.dim_gauges ON CLUSTER energosbyt
 (
     id          UInt64   COMMENT 'Идентификатор счётчика',
     name        String   COMMENT 'Модель счётчика',
     country     String   COMMENT 'Страна производства',
     created_at  DateTime DEFAULT now() COMMENT 'Дата создания записи'
 )
-ENGINE = MergeTree
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/dim_gauges', '{replica}')
 ORDER BY id;
 
 -- Тарифы
-CREATE TABLE IF NOT EXISTS energosbyt.dim_tariffs
+CREATE TABLE IF NOT EXISTS energosbyt.dim_tariffs ON CLUSTER energosbyt
 (
     id                UInt64   COMMENT 'Идентификатор тарифа',
     name              String   COMMENT 'Название тарифа',
@@ -39,11 +39,11 @@ CREATE TABLE IF NOT EXISTS energosbyt.dim_tariffs
     created_at        DateTime DEFAULT now() COMMENT 'Дата создания записи',
     updated_at        DateTime DEFAULT now() COMMENT 'Версия строки для ReplacingMergeTree'
 )
-ENGINE = ReplacingMergeTree(updated_at)
+ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/dim_tariffs', '{replica}', updated_at)
 ORDER BY (id, valid_from);
 
 -- Собственники
-CREATE TABLE IF NOT EXISTS energosbyt.dim_users
+CREATE TABLE IF NOT EXISTS energosbyt.dim_users ON CLUSTER energosbyt
 (
     id          UInt64   COMMENT 'Идентификатор собственника',
     fio         String   COMMENT 'ФИО (SCD 1: перезаписывается)',
@@ -52,11 +52,11 @@ CREATE TABLE IF NOT EXISTS energosbyt.dim_users
     created_at  DateTime DEFAULT now() COMMENT 'Дата создания записи',
     updated_at  DateTime DEFAULT now() COMMENT 'Версия строки для ReplacingMergeTree'
 )
-ENGINE = ReplacingMergeTree(updated_at)
+ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/dim_users', '{replica}', updated_at)
 ORDER BY id;
 
 -- Установка счётчика на объект
-CREATE TABLE IF NOT EXISTS energosbyt.fact_gauge_bindings
+CREATE TABLE IF NOT EXISTS energosbyt.fact_gauge_bindings ON CLUSTER energosbyt
 (
     gauge_id    UInt64   COMMENT 'Идентификатор счётчика',
     realty_id   UInt64   COMMENT 'Идентификатор объекта',
@@ -64,11 +64,11 @@ CREATE TABLE IF NOT EXISTS energosbyt.fact_gauge_bindings
     sign        Int8     COMMENT '1 - установка, -1 - аннулирование',
     version     UInt64   COMMENT 'Версия привязки'
 )
-ENGINE = VersionedCollapsingMergeTree(sign, version)
+ENGINE = ReplicatedVersionedCollapsingMergeTree('/clickhouse/tables/{shard}/fact_gauge_bindings', '{replica}', sign, version)
 ORDER BY (realty_id, gauge_id, version);
 
 -- Показания счётчиков по дням
-CREATE TABLE IF NOT EXISTS energosbyt.fact_meter_readings
+CREATE TABLE IF NOT EXISTS energosbyt.fact_meter_readings ON CLUSTER energosbyt
 (
     realty_id     UInt64   COMMENT 'Идентификатор объекта',
     user_id       UInt64   COMMENT 'Идентификатор собственника',
@@ -79,12 +79,12 @@ CREATE TABLE IF NOT EXISTS energosbyt.fact_meter_readings
     night_kw      UInt32   COMMENT 'Показание ночного счётчика, кВт/ч',
     created_at    DateTime DEFAULT now() COMMENT 'Время передачи показания, побеждает последняя запись'
 )
-ENGINE = ReplacingMergeTree(created_at)
+ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/fact_meter_readings', '{replica}', created_at)
 PARTITION BY toYYYYMM(reading_date)
 ORDER BY (realty_id, reading_date);
 
 -- Счета
-CREATE TABLE IF NOT EXISTS energosbyt.fact_invoice
+CREATE TABLE IF NOT EXISTS energosbyt.fact_invoice ON CLUSTER energosbyt
 (
     realty_id   UInt64   COMMENT 'Идентификатор объекта',
     user_id     UInt64   COMMENT 'Идентификатор собственника',
@@ -96,6 +96,44 @@ CREATE TABLE IF NOT EXISTS energosbyt.fact_invoice
     deadline    Date     COMMENT 'Срок оплаты',
     created_at  DateTime DEFAULT now() COMMENT 'Дата выставления счёта'
 )
-ENGINE = MergeTree
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/fact_invoice', '{replica}')
 PARTITION BY toYear(created_at)
 ORDER BY (realty_id, created_at);
+
+-- Платежи
+CREATE TABLE IF NOT EXISTS energosbyt.fact_payments ON CLUSTER energosbyt
+(
+    realty_id         UInt64   COMMENT 'Идентификатор объекта',
+    user_id           UInt64   COMMENT 'Идентификатор собственника',
+    price             UInt64   COMMENT 'Сумма платежа, копейки',
+    invoice_deadline  Date     COMMENT 'Срок оплаты счёта, за который сделан платёж',
+    created_at        DateTime DEFAULT now() COMMENT 'Дата платежа'
+)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/fact_payments', '{replica}')
+PARTITION BY toYear(invoice_deadline)
+ORDER BY (realty_id, invoice_deadline, created_at);
+
+-- Distributed-обёртки
+CREATE TABLE IF NOT EXISTS energosbyt.dim_realty_dist ON CLUSTER energosbyt AS energosbyt.dim_realty
+ENGINE = Distributed(energosbyt, energosbyt, dim_realty, (id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.dim_gauges_dist ON CLUSTER energosbyt AS energosbyt.dim_gauges
+ENGINE = Distributed(energosbyt, energosbyt, dim_gauges, (id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.dim_tariffs_dist ON CLUSTER energosbyt AS energosbyt.dim_tariffs
+ENGINE = Distributed(energosbyt, energosbyt, dim_tariffs, (id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.dim_users_dist ON CLUSTER energosbyt AS energosbyt.dim_users
+ENGINE = Distributed(energosbyt, energosbyt, dim_users, (id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.fact_gauge_bindings_dist ON CLUSTER energosbyt AS energosbyt.fact_gauge_bindings
+ENGINE = Distributed(energosbyt, energosbyt, fact_gauge_bindings, (realty_id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.fact_meter_readings_dist ON CLUSTER energosbyt AS energosbyt.fact_meter_readings
+ENGINE = Distributed(energosbyt, energosbyt, fact_meter_readings, (realty_id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.fact_invoice_dist ON CLUSTER energosbyt AS energosbyt.fact_invoice
+ENGINE = Distributed(energosbyt, energosbyt, fact_invoice, (realty_id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.fact_payments_dist ON CLUSTER energosbyt AS energosbyt.fact_payments
+ENGINE = Distributed(energosbyt, energosbyt, fact_payments, (realty_id - 1) % 3);

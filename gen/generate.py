@@ -8,7 +8,6 @@ SEED = 42
 REALTY_COUNT = 1000
 PERIOD_FROM = date(2023, 11, 1)
 PERIOD_TO = date(2026, 10, 31)
-CORRECTION_SHARE = 0.03
 GAUGE_REPLACE_SHARE = 0.05
 CREATED_AT = "2023-10-15 12:00:00"
 OPEN_VALID_TO = "2099-01-01 00:00:00"
@@ -147,7 +146,7 @@ def main():
         bindings,
     )
 
-    # fact_meter_readings + fact_invoice
+    # fact_invoice, потребление считается по дням, сами показания придут из Kafka
     days = [
         PERIOD_FROM + timedelta(days=i)
         for i in range((PERIOD_TO - PERIOD_FROM).days + 1)
@@ -155,69 +154,32 @@ def main():
     months = sorted({d.replace(day=1) for d in days})
     day_month = [months.index(d.replace(day=1)) for d in days]
     invoices = []
-    n_readings = 0
-    with (OUT / "fact_meter_readings.csv").open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(
-            [
-                "realty_id",
-                "user_id",
-                "tariff_id",
-                "gauge_id",
-                "reading_date",
-                "day_kw",
-                "night_kw",
-                "created_at",
-            ]
-        )
-        for rid in range(1, REALTY_COUNT + 1):
-            gauge = rid
-            day_kw, night_kw = rng.randint(0, 5000), rng.randint(0, 2000)
-            base_day, base_night = rng.randint(3, 12), rng.randint(1, 5)
-            used = [[0, 0] for _ in months]
-            rows = []
-            for i, d in enumerate(days):
-                if rid in replaced and d == replaced[rid][0]:
-                    gauge, day_kw, night_kw = replaced[rid][1], 0, 0
-                dk, nk = base_day + rng.randint(-2, 4), base_night + rng.randint(-1, 2)
-                day_kw += dk
-                night_kw += nk
-                used[day_month[i]][0] += dk
-                used[day_month[i]][1] += nk
-                rows.append((rid, rid, 1, gauge, d, day_kw, night_kw, f"{d} 10:00:00"))
-                if rng.random() < CORRECTION_SHARE:
-                    # корректировка: уточнили показание позже в тот же день
-                    corr = rng.randint(1, 5)
-                    day_kw += corr
-                    used[day_month[i]][0] += corr
-                    rows.append(
-                        (rid, rid, 1, gauge, d, day_kw, night_kw, f"{d} 18:30:00")
-                    )
-            w.writerows(rows)
-            n_readings += len(rows)
-
-            for m, (dkw, nkw) in zip(months, used):
-                t = tariff_for(m)
-                nxt = (m + timedelta(days=32)).replace(day=1)
-                gauge = (
-                    replaced[rid][1]
-                    if rid in replaced and replaced[rid][0] < nxt
-                    else rid
+    for rid in range(1, REALTY_COUNT + 1):
+        base_day, base_night = rng.randint(3, 12), rng.randint(1, 5)
+        used = [[0, 0] for _ in months]
+        for i in day_month:
+            used[i][0] += base_day + rng.randint(-2, 4)
+            used[i][1] += base_night + rng.randint(-1, 2)
+        for m, (dkw, nkw) in zip(months, used):
+            t = tariff_for(m)
+            nxt = (m + timedelta(days=32)).replace(day=1)
+            gauge = (
+                replaced[rid][1] if rid in replaced and replaced[rid][0] < nxt else rid
+            )
+            price = dkw * t[2] + nkw * t[3]
+            invoices.append(
+                (
+                    rid,
+                    rid,
+                    t[0],
+                    gauge,
+                    dkw,
+                    nkw,
+                    price,
+                    nxt.replace(day=10),
+                    f"{nxt} 09:00:00",
                 )
-                price = dkw * t[2] + nkw * t[3]
-                invoices.append(
-                    (
-                        rid,
-                        rid,
-                        t[0],
-                        gauge,
-                        dkw,
-                        nkw,
-                        price,
-                        nxt.replace(day=10),
-                        f"{nxt} 09:00:00",
-                    )
-                )
+            )
     write_csv(
         "fact_invoice.csv",
         [
@@ -239,7 +201,6 @@ def main():
     print("dim_tariffs", len(TARIFFS))
     print("dim_users", len(users))
     print("fact_gauge_bindings", len(bindings))
-    print("fact_meter_readings", n_readings)
     print("fact_invoice", len(invoices))
 
 

@@ -1,8 +1,14 @@
 include .env.local
 
 COMPOSE = docker compose --env-file .env.local
+CH = clickhouse-client --queries-file /dev/stdin
+KAFKA = $(COMPOSE) exec -T energosbyt_kafka
+BROKER = --bootstrap-server energosbyt_kafka:9092
+TOPICS = gauges_shard1 gauges_shard2 gauges_shard3 payments_shard1 payments_shard2 payments_shard3
+GROUPS = clickhouse_gauges_shard1 clickhouse_gauges_shard2 clickhouse_gauges_shard3 \
+	clickhouse_payments_shard1 clickhouse_payments_shard2 clickhouse_payments_shard3
 
-.PHONY: run rund services stop clean gen load setup teardown
+.PHONY: run rund services stop clean gen load schema kafka-schema setup teardown streamer-start streamer-stop
 .DEFAULT_GOAL = run
 
 # Runs all services in detached mode.
@@ -33,11 +39,32 @@ gen:
 load:
 	./scripts/load.sh
 
-# Creates the schema, generates and loads datasets.
-setup:
-	$(COMPOSE) exec -T clickhouse clickhouse-client --password '$(CLICKHOUSE_PASSWORD)' --queries-file /dev/stdin < sql/schema.sql
-	$(MAKE) gen load
+# Creates local and Distributed tables on the cluster.
+schema:
+	$(COMPOSE) exec -T energosbyt_ch1 $(CH) < sql/schema.sql
 
-# Drops all tables and data.
+# Creates Kafka topics, Kafka tables and materialized views on the first replica of each shard.
+kafka-schema:
+	for t in $(TOPICS); do $(KAFKA) kafka-topics $(BROKER) --create --if-not-exists --topic $$t --partitions 1; done
+	for n in 1 2 3; do sed "s/{n}/$$n/g" sql/kafka.sql | $(COMPOSE) exec -T energosbyt_ch$$((2 * n - 1)) $(CH); done
+
+# Creates the schema, generates and loads datasets.
+setup: schema kafka-schema gen load
+
+# Drops all tables, Keeper paths, Kafka topics and consumer groups.
 teardown:
-	$(COMPOSE) exec -T clickhouse clickhouse-client --password '$(CLICKHOUSE_PASSWORD)' --queries-file /dev/stdin < sql/teardown.sql
+	$(COMPOSE) exec -T energosbyt_ch1 $(CH) < sql/teardown.sql
+	./scripts/keeper_cleanup.sh
+	for g in $(GROUPS); do \
+		while $(KAFKA) kafka-consumer-groups $(BROKER) --describe --members --group $$g 2>/dev/null | grep -q "^$$g "; do sleep 5; done; \
+	done
+	-$(KAFKA) kafka-consumer-groups $(BROKER) --delete $(addprefix --group ,$(GROUPS))
+	for t in $(TOPICS); do $(KAFKA) kafka-topics $(BROKER) --delete --if-exists --topic $$t; done
+
+# Starts the producer of readings and payments in the background.
+streamer-start:
+	$(COMPOSE) --profile manual up -d --build energosbyt_streamer
+
+# Stops the producer.
+streamer-stop:
+	$(COMPOSE) --profile manual rm -sf energosbyt_streamer

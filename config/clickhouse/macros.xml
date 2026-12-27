@@ -1,0 +1,6 @@
+<clickhouse>
+    <macros>
+        <shard from_env="SHARD"/>
+        <replica from_env="REPLICA"/>
+    </macros>
+</clickhouse>
