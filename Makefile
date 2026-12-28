@@ -8,15 +8,16 @@ TOPICS = gauges_shard1 gauges_shard2 gauges_shard3 payments_shard1 payments_shar
 GROUPS = clickhouse_gauges_shard1 clickhouse_gauges_shard2 clickhouse_gauges_shard3 \
 	clickhouse_payments_shard1 clickhouse_payments_shard2 clickhouse_payments_shard3
 
-.PHONY: run rund services stop clean gen load schema kafka-schema setup teardown streamer-start streamer-stop
+.PHONY: run rund services stop clean gen load schema kafka-schema setup teardown streamer-start streamer-stop \
+	airflow-dirs airflow-wait demo-orphan demo-fix
 .DEFAULT_GOAL = run
 
 # Runs all services in detached mode.
-run:
+run: airflow-dirs
 	$(COMPOSE) up -d --build
 
 # Runs all services without detached mode (for debugging).
-rund:
+rund: airflow-dirs
 	$(COMPOSE) up --build
 
 # Shows all service statuses.
@@ -68,3 +69,27 @@ streamer-start:
 # Stops the producer.
 streamer-stop:
 	$(COMPOSE) --profile manual rm -sf energosbyt_streamer
+
+# Creates the Airflow log directory writable for the container user, on Linux Docker would create it as root.
+airflow-dirs:
+	@mkdir -p volume/airflow/logs
+	@chmod 777 volume/airflow/logs 2>/dev/null || true
+
+# Waits until the Airflow API, scheduler and dag processor are healthy.
+airflow-wait:
+	@for i in $$(seq 1 120); do \
+		health=$$(curl -fs http://localhost:$(AIRFLOW_PORT)/api/v2/monitor/health | tr -d ' '); \
+		if echo "$$health" | grep -q '"scheduler":{"status":"healthy"' && echo "$$health" | grep -q '"dag_processor":{"status":"healthy"'; then \
+			echo "Airflow is ready: http://localhost:$(AIRFLOW_PORT)"; exit 0; \
+		fi; \
+		sleep 5; \
+	done; \
+	echo "Airflow did not become ready"; exit 1
+
+# Adds an orphan payment to the November 2023 invoices.
+demo-orphan:
+	$(COMPOSE) exec -T energosbyt_ch1 $(CH) < sql/demo_orphan.sql
+
+# Removes the orphan payment from fact_payments.
+demo-fix:
+	$(COMPOSE) exec -T energosbyt_ch1 $(CH) < sql/demo_fix.sql

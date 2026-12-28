@@ -137,3 +137,37 @@ ENGINE = Distributed(energosbyt, energosbyt, fact_invoice, (realty_id - 1) % 3);
 
 CREATE TABLE IF NOT EXISTS energosbyt.fact_payments_dist ON CLUSTER energosbyt AS energosbyt.fact_payments
 ENGINE = Distributed(energosbyt, energosbyt, fact_payments, (realty_id - 1) % 3);
+
+-- Витрина: строка на объект за месяц счетов
+CREATE TABLE IF NOT EXISTS energosbyt.mart_billing ON CLUSTER energosbyt
+(
+    billing_month  Date    COMMENT 'Первое число месяца, за который выставлены счета',
+    realty_id      UInt64  COMMENT 'Идентификатор объекта',
+    address        String  COMMENT 'Адрес дома из dim_realty',
+    charged        UInt64  COMMENT 'Начислено, копейки',
+    paid           UInt64  COMMENT 'Оплачено по этим счетам, копейки',
+    debt           Int64   COMMENT 'Долг charged - paid, отрицательный при переплате'
+)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/mart_billing', '{replica}')
+PARTITION BY toYYYYMM(billing_month)
+ORDER BY realty_id;
+
+-- Платежи, для которых нет счёта
+CREATE TABLE IF NOT EXISTS energosbyt.bad_payments ON CLUSTER energosbyt
+(
+    realty_id         UInt64   COMMENT 'Идентификатор объекта',
+    user_id           UInt64   COMMENT 'Идентификатор собственника',
+    price             UInt64   COMMENT 'Сумма платежа, копейки',
+    invoice_deadline  Date     COMMENT 'Срок оплаты счёта, за который сделан платёж',
+    created_at        DateTime COMMENT 'Дата платежа',
+    quarantined_at    DateTime COMMENT 'Когда DAG положил платёж в карантин'
+)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/bad_payments', '{replica}')
+PARTITION BY toYear(invoice_deadline)
+ORDER BY (invoice_deadline, realty_id, created_at);
+
+CREATE TABLE IF NOT EXISTS energosbyt.mart_billing_dist ON CLUSTER energosbyt AS energosbyt.mart_billing
+ENGINE = Distributed(energosbyt, energosbyt, mart_billing, (realty_id - 1) % 3);
+
+CREATE TABLE IF NOT EXISTS energosbyt.bad_payments_dist ON CLUSTER energosbyt AS energosbyt.bad_payments
+ENGINE = Distributed(energosbyt, energosbyt, bad_payments, (realty_id - 1) % 3);
