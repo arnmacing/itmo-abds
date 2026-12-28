@@ -26,3 +26,7 @@ DROP TABLE IF EXISTS energosbyt.dim_users ON CLUSTER energosbyt SYNC;
 DROP TABLE IF EXISTS energosbyt.dim_tariffs ON CLUSTER energosbyt SYNC;
 DROP TABLE IF EXISTS energosbyt.dim_gauges ON CLUSTER energosbyt SYNC;
 DROP TABLE IF EXISTS energosbyt.dim_realty ON CLUSTER energosbyt SYNC;
+DROP TABLE IF EXISTS energosbyt.bad_payments_dist ON CLUSTER energosbyt SYNC;
+DROP TABLE IF EXISTS energosbyt.mart_billing_dist ON CLUSTER energosbyt SYNC;
+DROP TABLE IF EXISTS energosbyt.bad_payments ON CLUSTER energosbyt SYNC;
+DROP TABLE IF EXISTS energosbyt.mart_billing ON CLUSTER energosbyt SYNC;

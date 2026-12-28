@@ -3,7 +3,7 @@
 [![labs](https://github.com/arnmacing/itmo-abds/actions/workflows/energosbyt.lab.yml/badge.svg)](https://github.com/arnmacing/itmo-abds/actions/workflows/energosbyt.lab.yml)
 
 Backend-сервис лабораторной ЖКХ-компании для практики по курсу «Архитектура систем обработки больших данных».
-Лабораторная работа №1: SCD в ClickHouse. Лабораторная работа №2: кластер ClickHouse, Kafka и мониторинг. Требования к репозиторию и процессу сдачи - в [CONTRIBUTING.md](CONTRIBUTING.md).
+Лабораторная работа №1: SCD в ClickHouse. Лабораторная работа №2: кластер ClickHouse, Kafka и мониторинг. Лабораторная работа №3: оркестрация в Apache Airflow. Требования к репозиторию и процессу сдачи - в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Запуск
 
@@ -11,7 +11,8 @@ Backend-сервис лабораторной ЖКХ-компании для п�
 
 | Команда | Что делает |
 | --- | --- |
-| `make run` | Поднимает кластер ClickHouse, Kafka, мониторинг и приложение через `docker compose` |
+| `make run` | Поднимает кластер ClickHouse, Kafka, мониторинг, приложение и Airflow через `docker compose` |
+| `make airflow-wait` | Ждёт готовности Airflow, при первом старте миграции занимают около минуты |
 | `make schema` | Создаёт локальные и Distributed-таблицы на кластере |
 | `make kafka-schema` | Создаёт топики, Kafka-таблицы и материализованные представления на первых репликах шардов |
 | `make setup` | `schema`, `kafka-schema`, `gen` и `load` подряд. Требует `make run` |
@@ -19,6 +20,8 @@ Backend-сервис лабораторной ЖКХ-компании для п�
 | `make load` | Загружает CSV из `data/` в ClickHouse |
 | `make streamer-start` | Запускает продюсер показаний и платежей в фоне |
 | `make streamer-stop` | Останавливает продюсер |
+| `make demo-orphan` | Добавляет в `fact_payments` платёж без счёта со сроком 2023-12-10 |
+| `make demo-fix` | Удаляет этот платёж мутацией |
 | `make teardown` | Удаляет таблицы, пути `/clickhouse/tables` и очередь DDL в Keeper, топики и консьюмер-группы |
 | `make stop` | Останавливает контейнеры |
 | `make clean` | То же, что `stop`, плюс удаление docker-томов. Папка `volume/` с данными ClickHouse остаётся, её можно удалить вручную |
@@ -27,6 +30,7 @@ Backend-сервис лабораторной ЖКХ-компании для п�
 
 ```bash
 make run
+make airflow-wait
 make setup
 curl http://localhost:8000/ping
 make streamer-start
@@ -37,7 +41,7 @@ make stop
 
 `make setup` занимает около 10 секунд.
 
-`make teardown` сначала удаляет таблицы, потом чистит Keeper: `/clickhouse/tables` и задачи в `/clickhouse/task_queue/ddl`. Сам узел очереди остаётся, иначе нумерация задач начнётся заново и узлы, помнящие старые номера, пропустят новые `ON CLUSTER` запросы. `make teardown` дольше, около минуты: консьюмер-группу можно удалить только когда в ней нет участников, а брокер отпускает участника удалённой Kafka-таблицы по session timeout.
+`make teardown` сначала удаляет таблицы, потом чистит Keeper: `/clickhouse/tables` и задачи в `/clickhouse/task_queue/ddl`. Сам узел очереди остаётся, иначе нумерация задач начнётся заново и узлы, помнящие старые номера, пропустят новые `ON CLUSTER` запросы. Команда занимает около минуты: консьюмер-группу можно удалить только когда в ней нет участников, а брокер отпускает участника удалённой Kafka-таблицы по session timeout.
 
 ## Конфигурация
 
@@ -60,12 +64,15 @@ make stop
 | `GRAFANA_PORT` | `3000` | Порт Grafana |
 | `GRAFANA_USER` | `admin` | Пользователь Grafana |
 | `GRAFANA_PASSWORD` | `admin` | Пароль Grafana |
+| `AIRFLOW_PORT` | `8081` | Веб-интерфейс и REST API Airflow |
+| `AIRFLOW_USER` | `admin` | Пользователь Airflow |
+| `AIRFLOW_PASSWORD` | `admin` | Пароль Airflow |
 
 Данные всех сервисов хранятся в `volume/`, датасеты в `data/`. Обе папки в `.gitignore`.
 
 ## Кластер
 
-Кластер `energosbyt`: 3 шарда по 2 реплики, `internal_replication = true`. Шард N это узлы `energosbyt_ch(2N-1)` и `energosbyt_ch(2N)`.
+Кластер `energosbyt`: 3 шарда по 2 реплики, `internal_replication = true`. Шард N - это узлы `energosbyt_ch(2N-1)` и `energosbyt_ch(2N)`.
 
 | Файл | Что задаёт |
 | --- | --- |
@@ -121,21 +128,23 @@ docker exec energosbyt_ch1 clickhouse-client -q "SELECT shard_num, replica_num, 
 | `fact_meter_readings` | `ReplicatedReplacingMergeTree(created_at)` | `(realty_id, reading_date)` | `toYYYYMM(reading_date)` | Корректировка за дату заменяет старую строку независимо от счётчика. Запросы идут по объекту за диапазон дат, партиции по месяцам отсекают лишние куски |
 | `fact_invoice` | `ReplicatedMergeTree` | `(realty_id, created_at)` | `toYear(created_at)` | Выборка счетов объекта с сортировкой по дате и пагинацией |
 | `fact_payments` | `ReplicatedMergeTree` | `(realty_id, invoice_deadline, created_at)` | `toYear(invoice_deadline)` | Платёж привязан к счёту парой `(realty_id, invoice_deadline)`, по ней ищутся платежи объекта и считается собираемость. Партиции по году срока оплаты, как у счетов |
+| `mart_billing` | `ReplicatedMergeTree` | `realty_id` | `toYYYYMM(billing_month)` | Партиция на месяц, DAG удаляет и собирает её целиком. Внутри партиции месяц один, поэтому в ключе он ничего не даёт, а `realty_id` однозначно определяет строку и ускоряет поиск по объекту |
+| `bad_payments` | `ReplicatedMergeTree` | `(invoice_deadline, realty_id, created_at)` | `toYear(invoice_deadline)` | Дежурный разбирает карантин по сроку оплаты и объекту. Строк мало, поэтому партиции по годам, как у платежей |
 
 ### Шардирование
 
 | Таблицы | Ключ шардирования | Почему |
 | --- | --- | --- |
-| `fact_*` | `(realty_id - 1) % 3` | Задан заданием. Все строки объекта лежат на одном шарде, поэтому корректировки показаний и аннулирования привязок схлопываются, а `FINAL` через `_dist` даёт верный результат |
+| `fact_*`, `mart_billing`, `bad_payments` | `(realty_id - 1) % 3` | Ключ указан в задании. Все строки объекта лежат на одном шарде, поэтому корректировки показаний и аннулирования привязок схлопываются, а `FINAL` через `_dist` даёт верный результат |
 | `dim_*` | `(id - 1) % 3` | То же правило, что у фактов: объект лежит на одном шарде со своими показаниями и счетами. Все версии одной записи попадают на один шард, иначе `ReplacingMergeTree` не схлопнет изменения собственника и тарифа |
 
 Приложение пишет с настройками `distributed_foreground_insert = 1` и `insert_quorum = 2`.
 Первая делает вставку в `_dist` синхронной, вторая ждёт запись на обе реплики шарда.
-Без неё чтение сразу после вставки может попасть на реплику, куда строка ещё не доехала.
+Без кворума чтение сразу после вставки может попасть на реплику, куда строка ещё не доехала.
 
 ## Kafka
 
-Показания и платежи приходят потоком. Топик выбирается по правилу `(realty_id - 1) % 3 + 1`, то же правило, что у ключа шардирования fact-таблиц.
+Показания и платежи приходят потоком. Топик выбирается по тому же правилу, что и шард fact-таблиц: `(realty_id - 1) % 3 + 1`.
 
 | Поток | Топики | Консьюмер-группы |
 | --- | --- | --- |
@@ -144,7 +153,7 @@ docker exec energosbyt_ch1 clickhouse-client -q "SELECT shard_num, replica_num, 
 
 Брокер работает в режиме KRaft, автосоздание топиков включено, у новых топиков одна партиция. `make kafka-schema` всё равно создаёт топики явно, чтобы они были сразу после `make setup`.
 
-Приём описан в `sql/kafka.sql`, где `{n}` это номер шарда. `make kafka-schema` подставляет номер и выполняет файл на первой реплике шарда: `energosbyt_ch1`, `energosbyt_ch3`, `energosbyt_ch5`.
+Приём описан в `sql/kafka.sql`, где `{n}` - номер шарда. `make kafka-schema` подставляет номер и выполняет файл на первой реплике шарда: `energosbyt_ch1`, `energosbyt_ch3`, `energosbyt_ch5`.
 На каждом из этих узлов две Kafka-таблицы, `kafka_gauge_readings_shardN` и `kafka_payments_shardN`, и два материализованных представления, которые пишут в локальные `fact_meter_readings` и `fact_payments`.
 Вторая реплика Kafka не читает, строки приходят к ней репликацией. Если бы читали обе реплики, строки задвоились бы.
 
@@ -166,8 +175,39 @@ docker exec energosbyt_kafka kafka-consumer-groups --bootstrap-server energosbyt
 - Показания: накопительные счётчики дневного и ночного тарифа. Месячное потребление из счёта делится по дням, поэтому сумма за месяц совпадает со счётом. При замене счётчика показания начинаются с нуля.
 - Платежи: 80% счетов оплачиваются одним платежом, 10% двумя частями, 10% остаются без оплаты. Платёж приходит в течение 20 дней после выставления счёта, часть после срока 10-го числа. Последние платежи приходят уже после 31 октября 2026, за счета октября.
 
-Случайность с фиксированным seed, повторный запуск отправляет те же сообщения.
+Seed фиксирован, поэтому повторный запуск отправляет те же сообщения.
 Показания при этом схлопнутся по ключу `(realty_id, reading_date)`, а платежи задвоятся, поэтому перед повторным полным прогоном нужны `make teardown` и `make setup`.
+
+## Airflow
+
+Веб-интерфейс: http://localhost:8081, вход из `AIRFLOW_USER` и `AIRFLOW_PASSWORD`. Образ собирается из `config/airflow/` на базе `apache/airflow:3.1.0`, в одном контейнере работают `api-server`, `scheduler` и `dag-processor`. База метаданных в `energosbyt_airflow_db`, данные в `volume/airflow-db`, логи задач в `volume/airflow/logs`.
+
+При старте `entrypoint.sh` собирает из `.env.local` файл паролей и connection `energosbyt_ch` и импортирует его. Поэтому реквизиты не повторяются в отдельных JSON-файлах, а в коде DAG'а их нет.
+
+### DAG energosbyt_billing
+
+Код в `dags/energosbyt_billing.py`. Каждое 11-е число в 03:00 по Москве DAG собирает витрину `mart_billing` за месяц, срок оплаты которого истёк накануне. Новый DAG стоит на паузе, её нужно снять в UI после `make setup`.
+
+```text
+refresh_billing_month ──► validate_billing ──► pick_path ──► quarantine ─┐
+                                                  │                      ├─► summary
+                                                  └──────────► publish ──┘
+```
+
+| Задача | Что делает |
+| --- | --- |
+| `refresh_billing_month` | Удаляет партицию месяца и вставляет её заново из `fact_invoice`, `fact_payments` и `dim_realty` |
+| `validate_billing` | Сверяет число строк и сумму начислений со счетами, при расхождении роняет прогон. Платежи без счёта только считает |
+| `pick_path` | Выбирает `quarantine`, если есть платежи без счёта, иначе `publish` |
+| `quarantine` | Складывает платежи без счёта в `bad_payments`. Уже лежащие там пропускает, поэтому повтор прогона не создаёт дублей |
+| `publish` | Печатает, что витрина месяца опубликована |
+| `summary` | Печатает месяц, начислено, собрано и число сирот после любой из веток |
+
+Месяц витрины берётся из `data_interval_start`. В Airflow 3 cron-расписание по умолчанию не создаёт окна, начало интервала совпадает с моментом запуска, и прогон 11 декабря собрал бы декабрь вместо ноября. Поэтому в `docker-compose.yml` включён `AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS`.
+
+Платёж считается оплатой счёта, только если совпала пара `(realty_id, invoice_deadline)`. Счета и платежи сначала суммируются по объекту и лишь потом соединяются, иначе счёт, оплаченный двумя частями, удвоил бы начисления.
+
+Проверенные сценарии с командами и выводом: [docs/airflow-scenarios.md](docs/airflow-scenarios.md).
 
 ## Дашборд
 
@@ -212,7 +252,7 @@ Grafana поднимается с источниками данных и даш�
 
 ## Сценарии кластера
 
-Все сценарии ЛР2 выполнены вручную через SQL и kafka-console-producer. Команды, вывод и что он показывает собраны в [docs/cluster-scenarios.md](docs/cluster-scenarios.md):
+Все сценарии ЛР2 выполнены вручную через SQL и kafka-console-producer. Команды, вывод и пояснения собраны в [docs/cluster-scenarios.md](docs/cluster-scenarios.md):
 
 - показание легло на свой шард;
 - репликация внутри шарда;
@@ -246,15 +286,20 @@ Grafana поднимается с источниками данных и даш�
 │   ├── models.py       # тела запросов
 │   ├── db.py           # клиент ClickHouse
 │   └── streamer.py     # продюсер показаний и платежей в Kafka
+├── dags/energosbyt_billing.py  # DAG витрины собираемости
+├── config/airflow/     # образ и запуск Airflow
 ├── gen/generate.py     # генератор датасетов
 ├── scripts/load.sh     # загрузка CSV в ClickHouse
 ├── scripts/keeper_cleanup.sh  # очистка Keeper после удаления таблиц
 ├── sql/schema.sql      # создание таблиц
 ├── sql/kafka.sql       # приём из Kafka на шарде {n}
 ├── sql/teardown.sql    # удаление таблиц
+├── sql/demo_orphan.sql # платёж без счёта для проверки карантина
+├── sql/demo_fix.sql    # удаление этого платежа
 ├── api/openapi.json    # схема API
 ├── docs/scenarios.md   # сценарии SCD с SQL
 ├── docs/cluster-scenarios.md  # сценарии кластера
+├── docs/airflow-scenarios.md  # сценарии Airflow
 ├── docker-compose.yml
 ├── Dockerfile
 ├── Makefile
